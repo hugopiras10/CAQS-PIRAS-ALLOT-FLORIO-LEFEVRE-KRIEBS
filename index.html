@@ -57,9 +57,10 @@ button.s:hover{background:#323d36}
 #valeurs{display:flex;flex-wrap:wrap;gap:28px}
 .valeur{color:var(--m);font-size:.9rem}.valeur b{display:block;font-size:1.9rem;color:var(--v)}
 #etat,.st{color:var(--m);font-size:.9rem;margin:8px 0}.err{color:#f87171!important}.ok{color:var(--v)!important}
-.filtres{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;font-size:.9rem}
+.filtres{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;font-size:.9rem;align-items:center}
 .filtres label{display:flex;gap:5px;align-items:center;cursor:pointer}
 .filtres input{width:auto}
+.filtres .sep-atmo{color:#38bdf8;font-weight:600;padding-left:8px;border-left:1px solid var(--g2)}
 #apercu{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:14px}
 #apercu a{color:var(--v)}
 #apercu img{width:100%;border-radius:8px;border:1px solid var(--g2)}
@@ -130,7 +131,12 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
  <div class="carte"><h2>Dernière mesure</h2><div id="valeurs">En attente des données...</div></div>
  <div class="carte">
   <div class="barre-carte"><h2>Particules (µg/m³)</h2><button class="s" data-reset="g-pm">Réinitialiser le zoom</button></div>
-  <div class="filtres"><label><input type="checkbox" class="f-pm" value="pm1" checked>PM1</label><label><input type="checkbox" class="f-pm" value="pm25" checked>PM2.5</label><label><input type="checkbox" class="f-pm" value="pm10" checked>PM10</label></div>
+  <div class="filtres">
+   <label><input type="checkbox" class="f-pm" value="pm1" checked>PM1</label>
+   <label><input type="checkbox" class="f-pm" value="pm25" checked>PM2.5</label>
+   <label><input type="checkbox" class="f-pm" value="pm10" checked>PM10</label>
+   <label class="sep-atmo"><input type="checkbox" id="superposerAtmoPm">Superposer AtmoSud Longchamp (FR03043)</label>
+  </div>
   <canvas id="g-pm"></canvas>
  </div>
  <div class="carte">
@@ -140,6 +146,9 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
  </div>
  <div class="carte">
   <div class="barre-carte"><h2>CO₂ (ppm)</h2><button class="s" data-reset="g-co2">Réinitialiser le zoom</button></div>
+  <div class="filtres">
+   <label class="sep-atmo" style="border-left:0;padding-left:0"><input type="checkbox" id="superposerAtmoCo2">Superposer AtmoSud Longchamp (FR03043)</label>
+  </div>
   <canvas id="g-co2"></canvas>
  </div>
 </section>
@@ -173,7 +182,7 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
  <div id="vue-telecharger" class="bilan-vue">
   <div class="carte">
    <h2>Dossiers de données par semaine (Lundi au Dimanche)</h2>
-   <p class="muted">Chaque CSV journalier contient les mesures à la minute (jusqu’à 1 440 lignes par jour), pour toutes les grandeurs disponibles. Chaque CSV journalier contient les mesures à la minute (jusqu’à 1 440 lignes par jour), pour les six grandeurs. Les dossiers affichent uniquement les jours où des mesures ont effectivement été enregistrées par la station.</p>
+   <p class="muted">Chaque CSV journalier contient les mesures à la minute (jusqu’à 1 440 lignes par jour), pour toutes les grandeurs disponibles. Les dossiers affichent uniquement les jours où des mesures ont effectivement été enregistrées par la station.</p>
    <div id="listeSemaines" class="archive-list" style="margin-top: 15px;">Chargement des semaines...</div>
   </div>
  </div>
@@ -196,9 +205,11 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
 <footer>CAQS · Projet réalisé par Hugo PIRAS, Alexis ALLOT-FLORIO, Mathilde LEFEVRE et Romain KRIEBS · IUT Aix-Marseille</footer>
 
 <script>
-const CLE = "1fdf17de86d313e5f49e03ab36f0360b"; 
+const CLE = "1fdf17de86d313e5f49e03ab36f0360b";
 const DEVICE_ID = "5C:01:3B:F1:53:C8";
-const MOYENNE = { "-24h": "1m" };   // pas de moyenne pour "dernière heure" : mesures brutes
+const MOYENNE = { "-24h": "1m" };
+const ATMOSUD_STATION_ID = "FR03043";
+const POLLUANTS_ATMOSUD = { pm1: "pm1", pm25: "pm2.5", pm10: "pm10", co2: "co2" };
 
 if (window.Chart && window.ChartZoom) { Chart.register(window.ChartZoom); }
 const CHAMPS = {
@@ -209,6 +220,7 @@ Chart.defaults.color = "#8fa396";
 Chart.defaults.borderColor = "rgba(255,255,255,.08)";
 const $ = id => document.getElementById(id);
 const graphes = {};
+const cacheAtmosud = {};
 let points = [];
 let dernierBilanPartage = null;
 
@@ -238,6 +250,57 @@ async function appelData(params) {
  return (j.points || []).sort((a, b) => parseDate(a.time) - parseDate(b.time));
 }
 
+function extraireMesuresAtmosud(payload) {
+ const liste = Array.isArray(payload)
+  ? payload
+  : (payload?.data || payload?.mesures || payload?.resultats || payload?.results || payload?.observations || payload?.items || []);
+ if (!Array.isArray(liste)) return [];
+ return liste
+  .map(item => {
+   const brutDate = item.date_debut || item.date || item.timestamp || item.datetime || item.time;
+   const valBrute = item.valeur ?? item.value ?? item.concentration ?? item.moyenne;
+   const dt = parseDate(brutDate);
+   const val = Number(valBrute);
+   if (!Number.isFinite(dt.getTime()) || valBrute == null || valBrute === "" || Number.isNaN(val)) return null;
+   return { x: dt, y: val };
+  })
+  .filter(Boolean)
+  .sort((a, b) => a.x - b.x);
+}
+
+function borneFenetreAffichage() {
+ const per = $("periode").value;
+ if (per === "custom") {
+  const d = new Date($("pDeb").value), f = new Date($("pFin").value);
+  if (!isNaN(d) && !isNaN(f) && d < f) return { debut: d, fin: f };
+ }
+ const fin = new Date();
+ const heures = per === "-1h" ? 1 : 24;
+ return { debut: new Date(fin.getTime() - heures * 36e5), fin };
+}
+
+async function recupererAtmosudPolluant(champ, debut, fin) {
+ const nomPolluant = POLLUANTS_ATMOSUD[champ];
+ if (!nomPolluant) return [];
+ const cleCache = `${nomPolluant}|${debut.toISOString()}|${fin.toISOString()}`;
+ if (cacheAtmosud[cleCache]) return cacheAtmosud[cleCache];
+
+ const params = new URLSearchParams({
+  format: "json",
+  station_id: ATMOSUD_STATION_ID,
+  nom_polluant: nomPolluant,
+  temporalite: "quart-horaire",
+  date_debut: debut.toISOString(),
+  date_fin: fin.toISOString()
+ });
+ const r = await fetch("https://api.atmosud.org/observations/stations/mesures?" + params);
+ if (!r.ok) throw new Error(`AtmoSud HTTP ${r.status}`);
+ const json = await r.json();
+ const pts = extraireMesuresAtmosud(json);
+ cacheAtmosud[cleCache] = pts;
+ return pts;
+}
+
 function options(titre, interactif = true) {
  return {
   responsive: true, animation: false,
@@ -250,18 +313,50 @@ function options(titre, interactif = true) {
  };
 }
 
-function courbes(pts, champs) {
- return champs.map(c => ({
-  label: CHAMPS[c][0], borderColor: CHAMPS[c][2], backgroundColor: CHAMPS[c][2],
-  data: pts.map(p => ({ x: parseDate(p.time), y: p[c] ?? null })),
-  pointRadius: pts.length < 30 ? 4 : 2, borderWidth: 2, spanGaps: true
- }));
+function styleLisibilite(nbPoints) {
+ if (nbPoints > 900) return { pointRadius: 0, borderWidth: 1.35, tension: 0.18 };
+ if (nbPoints > 250) return { pointRadius: 0, borderWidth: 1.75, tension: 0.15 };
+ if (nbPoints > 80)  return { pointRadius: 1.5, borderWidth: 2, tension: 0.12 };
+ return { pointRadius: 3, borderWidth: 2, tension: 0.1 };
 }
 
-function graphe(id, pts, champs) {
- const datasets = courbes(pts, champs);
+function courbes(pts, champs, superpositions = {}) {
+ const st = styleLisibilite(pts.length);
+ const datasets = champs.map(c => ({
+  label: `${CHAMPS[c][0]} (CAQS)`,
+  borderColor: CHAMPS[c][2],
+  backgroundColor: CHAMPS[c][2],
+  data: pts.map(p => ({ x: parseDate(p.time), y: p[c] ?? null })),
+  pointRadius: st.pointRadius,
+  pointHoverRadius: 4,
+  borderWidth: st.borderWidth,
+  tension: st.tension,
+  spanGaps: true
+ }));
+
+ for (const c of champs) {
+  const ptsAtmo = superpositions[c];
+  if (Array.isArray(ptsAtmo) && ptsAtmo.length) {
+   datasets.push({
+    label: `${CHAMPS[c][0]} · AtmoSud Longchamp`,
+    borderColor: CHAMPS[c][2],
+    backgroundColor: CHAMPS[c][2],
+    data: ptsAtmo,
+    pointRadius: ptsAtmo.length > 120 ? 1.5 : 2.5,
+    pointHoverRadius: 4,
+    borderWidth: 2,
+    borderDash: [6, 4],
+    tension: 0.2,
+    spanGaps: false
+   });
+  }
+ }
+ return datasets;
+}
+
+function graphe(id, pts, champs, superpositions = {}) {
+ const datasets = courbes(pts, champs, superpositions);
  if (graphes[id]) {
-  // mise à jour sur place : le zoom de l'utilisateur est conservé
   graphes[id].data.datasets = datasets;
   graphes[id].update("none");
   return;
@@ -273,11 +368,36 @@ document.querySelectorAll("[data-reset]").forEach(btn => {
  btn.onclick = () => { const g = graphes[btn.dataset.reset]; if (g && typeof g.resetZoom === "function") g.resetZoom(); };
 });
 
-function dessinerTout() {
+async function dessinerTout() {
  if (!points.length || !$("donnees").classList.contains("on")) return;
- graphe("g-pm", points, coches("f-pm"));
- graphe("g-me", points, coches("f-me"));
- graphe("g-co2", points, ["co2"]);
+ const champsPm = coches("f-pm");
+ const champsMe = coches("f-me");
+ const avecAtmoPm = $("superposerAtmoPm")?.checked;
+ const avecAtmoCo2 = $("superposerAtmoCo2")?.checked;
+
+ const supPm = {};
+ const supCo2 = {};
+
+ if (avecAtmoPm || avecAtmoCo2) {
+  const { debut, fin } = borneFenetreAffichage();
+  try {
+   if (avecAtmoPm) {
+    await Promise.all(champsPm.map(async c => {
+     supPm[c] = await recupererAtmosudPolluant(c, debut, fin);
+    }));
+   }
+   if (avecAtmoCo2) {
+    supCo2.co2 = await recupererAtmosudPolluant("co2", debut, fin);
+   }
+  } catch (e) {
+   $("etat").className = "err";
+   $("etat").textContent = `${points.length} points mesurés · AtmoSud indisponible : ${e.message}`;
+  }
+ }
+
+ graphe("g-pm", points, champsPm, supPm);
+ graphe("g-me", points, champsMe);
+ graphe("g-co2", points, ["co2"], supCo2);
 }
 
 function afficherDerniere() {
@@ -288,8 +408,6 @@ function afficherDerniere() {
  $("valeurs").innerHTML = h.length ? h.join("") : "Aucun champ sélectionné";
 }
 
-// ---------- Période : dernière heure, dernières 24 h, ou plage personnalisée ----------
-// Rôle : fabrique les paramètres de la requête selon la période choisie.
 function paramsDeLaPeriode() {
  const per = $("periode").value;
  if (per !== "custom") {
@@ -302,19 +420,16 @@ function paramsDeLaPeriode() {
  const duree = f - d;
  if (duree > 31 * 864e5) throw new Error("la plage ne peut pas dépasser 31 jours.");
  const p = new URLSearchParams({ start: d.toISOString(), end: f.toISOString() });
- if (duree > 7 * 864e5) p.set("freq", "5m");        // plus de 7 jours : moyennes de 5 min (le serveur exige une moyenne au-delà de 7 jours)
- else if (duree > 36e5) p.set("freq", "1m");         // de 1 h à 7 jours : un point par minute, comme la vue 24 h
- return p;                                           // jusqu'à 1 h : mesures brutes
+ if (duree > 7 * 864e5) p.set("freq", "5m");
+ else if (duree > 36e5) p.set("freq", "1m");
+ return p;
 }
 
-// Rôle : supprime les graphiques pour repartir d'un zoom neuf (utile quand la période change).
 function reinitialiserGraphes() {
  Object.keys(graphes).forEach(id => { graphes[id].destroy(); delete graphes[id]; });
 }
 
-// Rôle : recharge les données de la période choisie et met à jour la dernière mesure et les graphiques.
 async function rafraichir(forcer = false) {
- // Plage personnalisée dans le passé : les données ne changent plus, inutile de les redemander toutes les 15 s
  if (!forcer && $("periode").value === "custom" && points.length) {
   const fin = new Date($("pFin").value);
   if (!isNaN(fin) && fin < new Date()) return;
@@ -327,18 +442,24 @@ async function rafraichir(forcer = false) {
    $("valeurs").textContent = "Aucune donnée disponible";
    return;
   }
-  afficherDerniere(); dessinerTout();
+  afficherDerniere();
   $("etat").className = "";
   $("etat").textContent = `${points.length} points mesurés.`;
+  await dessinerTout();
  } catch (e) { $("etat").className = "err"; $("etat").textContent = "Erreur : " + e.message; }
 }
 
-// ---------- Mémorisation des choix (période, dates, courbes cochées) ----------
 const CLE_STOCKAGE = "caqs_choix_affichage";
 function sauvegarderChoix() {
  try {
   localStorage.setItem(CLE_STOCKAGE, JSON.stringify({
-   periode: $("periode").value, pDeb: $("pDeb").value, pFin: $("pFin").value, pm: coches("f-pm"), me: coches("f-me")
+   periode: $("periode").value,
+   pDeb: $("pDeb").value,
+   pFin: $("pFin").value,
+   pm: coches("f-pm"),
+   me: coches("f-me"),
+   atmoPm: Boolean($("superposerAtmoPm")?.checked),
+   atmoCo2: Boolean($("superposerAtmoCo2")?.checked)
   }));
  } catch (e) {}
 }
@@ -351,18 +472,19 @@ function restaurerChoix() {
   if (c.pFin) $("pFin").value = c.pFin;
   if (Array.isArray(c.pm)) document.querySelectorAll(".f-pm").forEach(x => x.checked = c.pm.includes(x.value));
   if (Array.isArray(c.me)) document.querySelectorAll(".f-me").forEach(x => x.checked = c.me.includes(x.value));
+  if ($("superposerAtmoPm") && typeof c.atmoPm === "boolean") $("superposerAtmoPm").checked = c.atmoPm;
+  if ($("superposerAtmoCo2") && typeof c.atmoCo2 === "boolean") $("superposerAtmoCo2").checked = c.atmoCo2;
  } catch (e) {}
 }
 
 function afficherPlagePerso() { $("plagePerso").classList.toggle("on", $("periode").value === "custom"); }
 
-// Changement de période ou de dates : on repart d'un graphique neuf et on recharge
 function changerPeriode() { afficherPlagePerso(); reinitialiserGraphes(); sauvegarderChoix(); rafraichir(true); }
 $("periode").onchange = changerPeriode;
 $("pDeb").onchange = $("pFin").onchange = () => { reinitialiserGraphes(); sauvegarderChoix(); rafraichir(true); };
 
-// Cases à cocher : appliquées tout de suite, et mémorisées
 document.querySelectorAll(".f-pm, .f-me").forEach(c => c.onchange = () => { sauvegarderChoix(); dessinerTout(); afficherDerniere(); });
+$("superposerAtmoPm").onchange = $("superposerAtmoCo2").onchange = () => { sauvegarderChoix(); dessinerTout(); };
 
 const locale = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 function plage(heures) { const f = new Date(); $("dFin").value = locale(f); $("dDeb").value = locale(new Date(f - heures * 36e5)); }
@@ -397,14 +519,13 @@ function statsChamp(pts, cle) {
 }
 
 function versCsv(pts) {
- // Conserver les six grandeurs dans chaque export, même si certaines valeurs sont absentes.
  const cles = COLONNES_CSV;
  const enTete = ["date", "heure", ...cles].join(";");
  const lignes = pts.map(p => {
   const dt = parseDate(p.time);
   return [
-   dt.toLocaleDateString("fr-FR"), 
-   dt.toLocaleTimeString("fr-FR"), 
+   dt.toLocaleDateString("fr-FR"),
+   dt.toLocaleTimeString("fr-FR"),
    ...cles.map(c => formaterNombreCsv(c, p[c]))
   ].join(";");
  });
@@ -418,7 +539,6 @@ async function verifierEtTelechargerJour(dateStr) {
  try {
   const params = new URLSearchParams({ start: debut.toISOString(), end: fin.toISOString(), freq: "1m" });
   const pts = await appelData(params);
-  // Ne conserver que les mesures appartenant réellement à la journée demandée.
   const finalPts = pts.filter(pt => {
    const t = parseDate(pt.time).getTime();
    return Number.isFinite(t) && t >= debut.getTime() && t < fin.getTime();
@@ -431,12 +551,11 @@ async function verifierEtTelechargerJour(dateStr) {
  } catch(e) { alert("Erreur lors de la récupération : " + e.message); }
 }
 
-// Génération dynamique : vérifie si chaque jour a des données avant d'afficher son bouton de téléchargement
 async function afficherDossiersSemaines() {
  const conteneur = $("listeSemaines");
  if (!conteneur || conteneur.dataset.genere) return;
  conteneur.innerHTML = "Vérification des données et génération des dossiers...";
- 
+
  let html = "";
  const aujourdhui = new Date();
  const jourSemaine = aujourdhui.getDay();
@@ -449,17 +568,17 @@ async function afficherDossiersSemaines() {
   debutSemaine.setDate(debutSemaine.getDate() - (s * 7));
   const finSemaine = new Date(debutSemaine);
   finSemaine.setDate(finSemaine.getDate() + 6);
-  
+
   const idSemaine = `semaine_${s}`;
   const titreSemaine = `Semaine du ${debutSemaine.toLocaleDateString("fr-FR")} au ${finSemaine.toLocaleDateString("fr-FR")}`;
-  
+
   let joursHtml = "";
   let joursValidesCount = 0;
 
   for (let j = 0; j < 7; j++) {
    const dJour = new Date(debutSemaine);
    dJour.setDate(dJour.getDate() + j);
-   if (dJour > new Date()) continue; // Ne pas afficher le futur
+   if (dJour > new Date()) continue;
 
    const dateStr = dateLocaleISO(dJour);
    const debutJ = new Date(`${dateStr}T00:00:00`);
@@ -473,7 +592,6 @@ async function afficherDossiersSemaines() {
      return Number.isFinite(t) && t >= debutJ.getTime() && t < finJ.getTime();
     });
 
-    // Afficher uniquement les jours pour lesquels des mesures de ce jour existent.
     if (ptsFiltres.length > 0) {
      joursValidesCount++;
      const nomJour = dJour.toLocaleDateString("fr-FR", { weekday: 'long', day: 'numeric', month: 'numeric' });
@@ -484,12 +602,9 @@ async function afficherDossiersSemaines() {
       </div>
      `;
     }
-   } catch(err) {
-    // Ignore silencieusement les erreurs réseau mineures lors de la vérification
-   }
+   } catch(err) {}
   }
 
-  // N'affiche la semaine que si elle contient au moins un fichier valide
   if (joursValidesCount > 0) {
    html += `
     <div class="semaine-card">
@@ -528,17 +643,16 @@ async function afficherListeArchives() {
  const liste = $("listeArchives");
  if (!liste || liste.dataset.genere) return;
  liste.innerHTML = "Recherche des journées avec mesures...";
- 
+
  const hier = new Date(); hier.setDate(hier.getDate() - 1);
  $("dateArchive").max = dateLocaleISO(hier);
  $("dateArchive").value = dateLocaleISO(hier);
- 
+
  let html = "";
  for (let i = 0; i < 15; i++) {
   const d = new Date(hier); d.setDate(d.getDate() - i);
   const dateStr = dateLocaleISO(d);
-  
-  // Vérification rapide de présence de données
+
   try {
    const debutJ = new Date(`${dateStr}T00:00:00`);
    const finJ = new Date(debutJ); finJ.setDate(finJ.getDate() + 1);
@@ -579,28 +693,27 @@ $("btnBilan").onclick = async () => {
  st.className = "st"; st.textContent = "Génération en cours...";
  boxResume.style.display = "none";
  btnPartager.style.display = "none";
- 
+
  try {
-  // Exporter les mesures à la minute, sans agrégation à 5 ou 30 minutes.
   const p = new URLSearchParams({ start: d.toISOString(), end: f.toISOString(), freq: "1m" });
   const pts = (await appelData(p)).filter(pt => {
    const t = parseDate(pt.time).getTime();
    return Number.isFinite(t) && t >= d.getTime() && t <= f.getTime();
   });
   if (!pts.length) { st.className = "st err"; st.textContent = "Aucune mesure sur cette plage."; return; }
-  
+
   const csvTexte = versCsv(pts);
   const csvBlob = new Blob([csvTexte], { type: "text/csv;charset=utf-8" });
   const csvUrl = URL.createObjectURL(csvBlob);
-  
+
   const resumeTexte = `Bilan CAQS (${DEVICE_ID})\nPériode : du ${d.toLocaleString("fr-FR")} au ${f.toLocaleString("fr-FR")}\nPoints mesurés : ${pts.length}`;
   boxResume.textContent = resumeTexte;
   boxResume.style.display = "block";
-  
+
   const img1 = png(pts, ["pm1", "pm25", "pm10"], "Particules");
   const img2 = png(pts, ["temp", "hum"], "Météo");
   const img3 = png(pts, ["co2"], "CO2");
-  
+
   $("apercu").innerHTML = `
    <div><img src="${img1}"><p><a href="${img1}" download="particules.png">Télécharger graphique PM</a></p></div>
    <div><img src="${img2}"><p><a href="${img2}" download="meteo.png">Télécharger graphique Météo</a></p></div>
@@ -634,7 +747,6 @@ $("btnPartager").onclick = async () => {
  alert("Résumé :\n\n" + dernierBilanPartage.text);
 };
 
-// Plage personnalisée par défaut : les dernières 24 h (remplacée par les choix mémorisés s'il y en a)
 const maintenant = new Date();
 $("pFin").value = locale(maintenant);
 $("pDeb").value = locale(new Date(maintenant - 864e5));
@@ -643,8 +755,6 @@ afficherPlagePerso();
 
 route();
 rafraichir(true);
-// Actualisation automatique toutes les 15 secondes (en pause quand l'onglet est caché).
-// Les données sont mises à jour sur place : période, dates, courbes cochées et zoom sont conservés.
 setInterval(() => { if (!document.hidden) rafraichir(); }, 15000);
 </script>
 </body>
