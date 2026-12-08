@@ -57,6 +57,9 @@ button.s:hover{background:#323d36}
 #valeurs{display:flex;flex-wrap:wrap;gap:28px}
 .valeur{color:var(--m);font-size:.9rem}.valeur b{display:block;font-size:1.9rem;color:var(--v)}
 #etat,.st{color:var(--m);font-size:.9rem;margin:8px 0}.err{color:#f87171!important}.ok{color:var(--v)!important}
+#alerteManque{display:none;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.55);color:#fca5a5;border-radius:10px;padding:12px 14px;margin:12px 0;font-size:.9rem}
+#alerteManque strong{color:#f87171}
+#alerteManque ul{margin:6px 0 0;padding-left:20px}
 .filtres{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;font-size:.9rem;align-items:center}
 .filtres label{display:flex;gap:5px;align-items:center;cursor:pointer}
 .filtres input{width:auto}
@@ -128,6 +131,7 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
   <div><label class="l" for="pFin">Fin (date et heure)</label><input type="datetime-local" id="pFin"></div>
  </div>
  <p id="etat">Chargement en cours...</p>
+ <div id="alerteManque" role="alert"></div>
  <div class="carte"><h2>Dernière mesure</h2><div id="valeurs">En attente des données...</div></div>
  <div class="carte">
   <div class="barre-carte"><h2>Particules (µg/m³)</h2><button class="s" data-reset="g-pm">Réinitialiser le zoom</button></div>
@@ -207,12 +211,12 @@ const DEVICE_ID = "5C:01:3B:F1:53:C8";
 const MOYENNE = { "-24h": "1m" };
 const ATMOSUD_STATION_ID = "FR03043";
 const POLLUANTS_ATMOSUD = { pm1: "pm1", pm25: "pm2.5", pm10: "pm10" };
-// Couleurs AtmoSud opposées / complémentaires à chaque courbe CAQS correspondante
 const COULEURS_ATMOSUD = {
- pm1: "#f472b6",   // opposé à vert menthe (#34d399) -> rose/magenta
- pm25: "#818cf8",  // opposé à ambre doré (#fbbf24) -> bleu pervenche/indigo
- pm10: "#2dd4bf"   // opposé à corail (#fb7185) -> turquoise/cyan
+ pm1: "#f472b6",
+ pm25: "#818cf8",
+ pm10: "#2dd4bf"
 };
+const COULEUR_MANQUE = "#ef4444";
 
 if (window.Chart && window.ChartZoom) { Chart.register(window.ChartZoom); }
 const CHAMPS = {
@@ -282,6 +286,75 @@ function borneFenetreAffichage() {
  return { debut: new Date(fin.getTime() - heures * 36e5), fin };
 }
 
+// Seuil d'écart (en ms) au-delà duquel on considère qu'il y a une absence d'envoi de données
+function seuilAbsenceMs() {
+ const per = $("periode").value;
+ if (per === "-1h") return 3 * 60e3;       // > 3 min en données brutes
+ if (per === "-24h") return 2.5 * 60e3;    // > 2 min 30 en pas 1 min
+ const d = new Date($("pDeb").value), f = new Date($("pFin").value);
+ if (!isNaN(d) && !isNaN(f) && d < f) {
+  const duree = f - d;
+  if (duree > 7 * 864e5) return 12 * 60e3; // > 12 min en pas 5 min
+  if (duree > 36e5) return 2.5 * 60e3;   // > 2 min 30 en pas 1 min
+ }
+ return 3 * 60e3;
+}
+
+function formaterDateHeureFr(date) {
+ const d = date instanceof Date ? date : new Date(date);
+ const dateStr = d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric" });
+ const heureStr = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+ return `${dateStr} à ${heureStr}`;
+}
+
+// Détecte les intervalles sans envoi de données sur une liste de points triés
+function detecterManques(pts, seuilMs = seuilAbsenceMs()) {
+ if (!Array.isArray(pts) || pts.length < 2) return [];
+ const manques = [];
+ for (let i = 1; i < pts.length; i++) {
+  const tPrev = parseDate(pts[i - 1].time).getTime();
+  const tCurr = parseDate(pts[i].time).getTime();
+  if (!Number.isFinite(tPrev) || !Number.isFinite(tCurr)) continue;
+  if (tCurr - tPrev > seuilMs) {
+   manques.push({ debut: new Date(tPrev), fin: new Date(tCurr) });
+  }
+ }
+ return manques;
+}
+
+function mettreAJourAlerteManque(pts) {
+ const box = $("alerteManque");
+ if (!box) return;
+ const manques = detecterManques(pts);
+ if (!manques.length) {
+  box.style.display = "none";
+  box.innerHTML = "";
+  return;
+ }
+ const items = manques.map(m =>
+  `<li>Aucune donnée n'a été envoyée du <strong>${formaterDateHeureFr(m.debut)}</strong> au <strong>${formaterDateHeureFr(m.fin)}</strong>.</li>`
+ ).join("");
+ box.innerHTML = `<strong>⚠ Périodes sans envoi de données détectées :</strong><ul>${items}</ul>`;
+ box.style.display = "block";
+}
+
+// Colorie en rouge les segments entre deux mesures consécutives séparées par une absence d'envoi
+function segmentRougeSurManque(pts, couleurNormale, seuilMs = seuilAbsenceMs()) {
+ return {
+  borderColor: ctx => {
+   const i0 = ctx.p0DataIndex;
+   const i1 = ctx.p1DataIndex;
+   if (i0 == null || i1 == null || !pts[i0] || !pts[i1]) return couleurNormale;
+   const t0 = parseDate(pts[i0].time).getTime();
+   const t1 = parseDate(pts[i1].time).getTime();
+   if (Number.isFinite(t0) && Number.isFinite(t1) && (t1 - t0) > seuilMs) {
+    return COULEUR_MANQUE;
+   }
+   return couleurNormale;
+  }
+ };
+}
+
 async function recupererAtmosudPolluant(champ, debut, fin) {
  const nomPolluant = POLLUANTS_ATMOSUD[champ];
  if (!nomPolluant) return [];
@@ -325,10 +398,12 @@ function styleLisibilite(nbPoints) {
 
 function courbes(pts, champs, superpositions = {}) {
  const st = styleLisibilite(pts.length);
+ const seuilMs = seuilAbsenceMs();
  const datasets = champs.map(c => ({
   label: `${CHAMPS[c][0]} (CAQS)`,
   borderColor: CHAMPS[c][2],
   backgroundColor: CHAMPS[c][2],
+  segment: segmentRougeSurManque(pts, CHAMPS[c][2], seuilMs),
   data: pts.map(p => ({ x: parseDate(p.time), y: p[c] ?? null })),
   pointRadius: st.pointRadius,
   pointHoverRadius: 4,
@@ -374,6 +449,7 @@ document.querySelectorAll("[data-reset]").forEach(btn => {
 
 async function dessinerTout() {
  if (!points.length || !$("donnees").classList.contains("on")) return;
+ mettreAJourAlerteManque(points);
  const champsPm = coches("f-pm");
  const champsMe = coches("f-me");
  const avecAtmoPm = $("superposerAtmoPm")?.checked;
@@ -435,6 +511,7 @@ async function rafraichir(forcer = false) {
   points = await appelData(paramsDeLaPeriode());
   if (!points.length) {
    reinitialiserGraphes();
+   mettreAJourAlerteManque([]);
    $("etat").className = ""; $("etat").textContent = "Aucune mesure sur cette période.";
    $("valeurs").textContent = "Aucune donnée disponible";
    return;
