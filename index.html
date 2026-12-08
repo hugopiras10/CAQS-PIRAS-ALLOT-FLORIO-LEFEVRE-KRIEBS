@@ -302,9 +302,8 @@ function paramsDeLaPeriode() {
  const duree = f - d;
  if (duree > 31 * 864e5) throw new Error("la plage ne peut pas dépasser 31 jours.");
  const p = new URLSearchParams({ start: d.toISOString(), end: f.toISOString() });
- if (duree > 7 * 864e5) p.set("freq", "30m");        // plage longue : moyennes de 30 min
- else if (duree > 864e5) p.set("freq", "5m");        // de 1 à 7 jours : moyennes de 5 min
- else if (duree > 36e5) p.set("freq", "1m");         // de 1 h à 24 h : moyennes de 1 min
+ if (duree > 7 * 864e5) p.set("freq", "5m");        // plus de 7 jours : moyennes de 5 min (le serveur exige une moyenne au-delà de 7 jours)
+ else if (duree > 36e5) p.set("freq", "1m");         // de 1 h à 7 jours : un point par minute, comme la vue 24 h
  return p;                                           // jusqu'à 1 h : mesures brutes
 }
 
