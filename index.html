@@ -207,8 +207,12 @@ const DEVICE_ID = "5C:01:3B:F1:53:C8";
 const MOYENNE = { "-24h": "1m" };
 const ATMOSUD_STATION_ID = "FR03043";
 const POLLUANTS_ATMOSUD = { pm1: "pm1", pm25: "pm2.5", pm10: "pm10" };
-// Couleur dédiée aux courbes AtmoSud
-const COULEUR_ATMOSUD = "#c084fc";
+// Couleurs AtmoSud opposées / complémentaires à chaque courbe CAQS correspondante
+const COULEURS_ATMOSUD = {
+ pm1: "#f472b6",   // opposé à vert menthe (#34d399) -> rose/magenta
+ pm25: "#818cf8",  // opposé à ambre doré (#fbbf24) -> bleu pervenche/indigo
+ pm10: "#2dd4bf"   // opposé à corail (#fb7185) -> turquoise/cyan
+};
 
 if (window.Chart && window.ChartZoom) { Chart.register(window.ChartZoom); }
 const CHAMPS = {
@@ -336,10 +340,11 @@ function courbes(pts, champs, superpositions = {}) {
  for (const c of champs) {
   const ptsAtmo = superpositions[c];
   if (Array.isArray(ptsAtmo) && ptsAtmo.length) {
+   const coulAtmo = COULEURS_ATMOSUD[c] || "#c084fc";
    datasets.push({
     label: `${CHAMPS[c][0]} · AtmoSud Longchamp`,
-    borderColor: COULEUR_ATMOSUD,
-    backgroundColor: COULEUR_ATMOSUD,
+    borderColor: coulAtmo,
+    backgroundColor: coulAtmo,
     data: ptsAtmo,
     pointRadius: ptsAtmo.length > 120 ? 1.5 : 2.5,
     pointHoverRadius: 4,
