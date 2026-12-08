@@ -60,7 +60,7 @@ button.s:hover{background:#323d36}
 .filtres{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;font-size:.9rem;align-items:center}
 .filtres label{display:flex;gap:5px;align-items:center;cursor:pointer}
 .filtres input{width:auto}
-.filtres .sep-atmo{color:#38bdf8;font-weight:600;padding-left:8px;border-left:1px solid var(--g2)}
+.filtres .sep-atmo{color:#c084fc;font-weight:600;padding-left:8px;border-left:1px solid var(--g2)}
 #apercu{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:14px}
 #apercu a{color:var(--v)}
 #apercu img{width:100%;border-radius:8px;border:1px solid var(--g2)}
@@ -146,9 +146,6 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
  </div>
  <div class="carte">
   <div class="barre-carte"><h2>CO₂ (ppm)</h2><button class="s" data-reset="g-co2">Réinitialiser le zoom</button></div>
-  <div class="filtres">
-   <label class="sep-atmo" style="border-left:0;padding-left:0"><input type="checkbox" id="superposerAtmoCo2">Superposer AtmoSud Longchamp (FR03043)</label>
-  </div>
   <canvas id="g-co2"></canvas>
  </div>
 </section>
@@ -209,12 +206,14 @@ const CLE = "1fdf17de86d313e5f49e03ab36f0360b";
 const DEVICE_ID = "5C:01:3B:F1:53:C8";
 const MOYENNE = { "-24h": "1m" };
 const ATMOSUD_STATION_ID = "FR03043";
-const POLLUANTS_ATMOSUD = { pm1: "pm1", pm25: "pm2.5", pm10: "pm10", co2: "co2" };
+const POLLUANTS_ATMOSUD = { pm1: "pm1", pm25: "pm2.5", pm10: "pm10" };
+// Couleur dédiée aux courbes AtmoSud
+const COULEUR_ATMOSUD = "#c084fc";
 
 if (window.Chart && window.ChartZoom) { Chart.register(window.ChartZoom); }
 const CHAMPS = {
- pm1:["PM1","µg/m³","#22c55e"], pm25:["PM2.5","µg/m³","#f59e0b"], pm10:["PM10","µg/m³","#ef4444"],
- temp:["Température","°C","#f97316"], hum:["Humidité","%","#38bdf8"], co2:["CO₂","ppm","#a3e635"],
+ pm1:["PM1","µg/m³","#34d399"], pm25:["PM2.5","µg/m³","#fbbf24"], pm10:["PM10","µg/m³","#fb7185"],
+ temp:["Température","°C","#fb923c"], hum:["Humidité","%","#60a5fa"], co2:["CO₂","ppm","#a3e635"],
 };
 Chart.defaults.color = "#8fa396";
 Chart.defaults.borderColor = "rgba(255,255,255,.08)";
@@ -339,8 +338,8 @@ function courbes(pts, champs, superpositions = {}) {
   if (Array.isArray(ptsAtmo) && ptsAtmo.length) {
    datasets.push({
     label: `${CHAMPS[c][0]} · AtmoSud Longchamp`,
-    borderColor: CHAMPS[c][2],
-    backgroundColor: CHAMPS[c][2],
+    borderColor: COULEUR_ATMOSUD,
+    backgroundColor: COULEUR_ATMOSUD,
     data: ptsAtmo,
     pointRadius: ptsAtmo.length > 120 ? 1.5 : 2.5,
     pointHoverRadius: 4,
@@ -373,22 +372,15 @@ async function dessinerTout() {
  const champsPm = coches("f-pm");
  const champsMe = coches("f-me");
  const avecAtmoPm = $("superposerAtmoPm")?.checked;
- const avecAtmoCo2 = $("superposerAtmoCo2")?.checked;
 
  const supPm = {};
- const supCo2 = {};
 
- if (avecAtmoPm || avecAtmoCo2) {
+ if (avecAtmoPm) {
   const { debut, fin } = borneFenetreAffichage();
   try {
-   if (avecAtmoPm) {
-    await Promise.all(champsPm.map(async c => {
-     supPm[c] = await recupererAtmosudPolluant(c, debut, fin);
-    }));
-   }
-   if (avecAtmoCo2) {
-    supCo2.co2 = await recupererAtmosudPolluant("co2", debut, fin);
-   }
+   await Promise.all(champsPm.map(async c => {
+    supPm[c] = await recupererAtmosudPolluant(c, debut, fin);
+   }));
   } catch (e) {
    $("etat").className = "err";
    $("etat").textContent = `${points.length} points mesurés · AtmoSud indisponible : ${e.message}`;
@@ -397,7 +389,7 @@ async function dessinerTout() {
 
  graphe("g-pm", points, champsPm, supPm);
  graphe("g-me", points, champsMe);
- graphe("g-co2", points, ["co2"], supCo2);
+ graphe("g-co2", points, ["co2"]);
 }
 
 function afficherDerniere() {
@@ -458,8 +450,7 @@ function sauvegarderChoix() {
    pFin: $("pFin").value,
    pm: coches("f-pm"),
    me: coches("f-me"),
-   atmoPm: Boolean($("superposerAtmoPm")?.checked),
-   atmoCo2: Boolean($("superposerAtmoCo2")?.checked)
+   atmoPm: Boolean($("superposerAtmoPm")?.checked)
   }));
  } catch (e) {}
 }
@@ -473,7 +464,6 @@ function restaurerChoix() {
   if (Array.isArray(c.pm)) document.querySelectorAll(".f-pm").forEach(x => x.checked = c.pm.includes(x.value));
   if (Array.isArray(c.me)) document.querySelectorAll(".f-me").forEach(x => x.checked = c.me.includes(x.value));
   if ($("superposerAtmoPm") && typeof c.atmoPm === "boolean") $("superposerAtmoPm").checked = c.atmoPm;
-  if ($("superposerAtmoCo2") && typeof c.atmoCo2 === "boolean") $("superposerAtmoCo2").checked = c.atmoCo2;
  } catch (e) {}
 }
 
@@ -484,7 +474,7 @@ $("periode").onchange = changerPeriode;
 $("pDeb").onchange = $("pFin").onchange = () => { reinitialiserGraphes(); sauvegarderChoix(); rafraichir(true); };
 
 document.querySelectorAll(".f-pm, .f-me").forEach(c => c.onchange = () => { sauvegarderChoix(); dessinerTout(); afficherDerniere(); });
-$("superposerAtmoPm").onchange = $("superposerAtmoCo2").onchange = () => { sauvegarderChoix(); dessinerTout(); };
+$("superposerAtmoPm").onchange = () => { sauvegarderChoix(); dessinerTout(); };
 
 const locale = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 function plage(heures) { const f = new Date(); $("dFin").value = locale(f); $("dDeb").value = locale(new Date(f - heures * 36e5)); }
