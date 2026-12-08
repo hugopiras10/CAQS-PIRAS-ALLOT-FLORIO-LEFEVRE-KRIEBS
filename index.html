@@ -22,7 +22,7 @@ main{max-width:980px;margin:0 auto;padding:20px}
 .page{display:none}.page.on{display:block}
 h1{font-size:2rem;margin:.2em 0}h2{margin:0 0 10px;font-size:1.15rem}
 h1 span,h2 span{color:var(--v)}
-.hero{background:linear-gradient(135deg,var(--g),#0f1a13);border:1px solid var(--g2);border-left:4px solid var(--v);border-radius:12px;padding:24px;margin-bottom:16px}
+.hero{background:linear-gradient(135deg,var(--g),#0f1a13);border:1px solid var(--g2);border-radius:12px;padding:24px;margin-bottom:16px}
 .grille{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
 .carte{background:var(--g);border:1px solid var(--g2);border-radius:12px;padding:16px;margin:14px 0}
 .grille .carte{margin:0}
@@ -66,6 +66,7 @@ button.s:hover{background:#323d36}
 #resumeBilan{margin-top:12px;padding:12px 14px;background:var(--n);border:1px solid var(--g2);border-radius:8px;font-size:.88rem;white-space:pre-line;display:none}
 #btnPartager { display: none; margin-top: 12px; background: #3b82f6; color: #fff; }
 #btnPartager:hover { background: #2563eb; }
+.plage-perso{display:none;gap:12px;flex-wrap:wrap;margin:6px 0 14px}.plage-perso.on{display:flex}.plage-perso>div{min-width:210px}
 footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
 </style>
 </head>
@@ -119,8 +120,12 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
 <section id="donnees" class="page">
  <h1>Les <span>données</span></h1>
  <p>Période : <select id="periode">
-  <option value="-1h">Dernière heure</option><option value="-24h" selected>24 dernières heures</option><option value="-7d">7 derniers jours</option>
+  <option value="-1h">Dernière heure</option><option value="-24h" selected>Dernières 24 h</option><option value="custom">Personnalisé</option>
  </select></p>
+ <div id="plagePerso" class="plage-perso">
+  <div><label class="l" for="pDeb">Début (date et heure)</label><input type="datetime-local" id="pDeb"></div>
+  <div><label class="l" for="pFin">Fin (date et heure)</label><input type="datetime-local" id="pFin"></div>
+ </div>
  <p id="etat">Chargement en cours...</p>
  <div class="carte"><h2>Dernière mesure</h2><div id="valeurs">En attente des données...</div></div>
  <div class="carte">
@@ -193,7 +198,7 @@ footer{text-align:center;color:var(--m);font-size:.8rem;padding:24px}
 <script>
 const CLE = "1fdf17de86d313e5f49e03ab36f0360b"; 
 const DEVICE_ID = "5C:01:3B:F1:53:C8";
-const MOYENNE = { "-24h": "1m", "-7d": "5m" };
+const MOYENNE = { "-24h": "1m" };   // pas de moyenne pour "dernière heure" : mesures brutes
 
 if (window.Chart && window.ChartZoom) { Chart.register(window.ChartZoom); }
 const CHAMPS = {
@@ -283,18 +288,82 @@ function afficherDerniere() {
  $("valeurs").innerHTML = h.length ? h.join("") : "Aucun champ sélectionné";
 }
 
-async function rafraichir() {
- const per = $("periode").value, p = new URLSearchParams({ start: per });
- if (MOYENNE[per]) p.set("freq", MOYENNE[per]);
+// ---------- Période : dernière heure, dernières 24 h, ou plage personnalisée ----------
+// Rôle : fabrique les paramètres de la requête selon la période choisie.
+function paramsDeLaPeriode() {
+ const per = $("periode").value;
+ if (per !== "custom") {
+  const p = new URLSearchParams({ start: per });
+  if (MOYENNE[per]) p.set("freq", MOYENNE[per]);
+  return p;
+ }
+ const d = new Date($("pDeb").value), f = new Date($("pFin").value);
+ if (isNaN(d) || isNaN(f) || d >= f) throw new Error("plage personnalisée invalide : le début doit précéder la fin.");
+ const duree = f - d;
+ if (duree > 31 * 864e5) throw new Error("la plage ne peut pas dépasser 31 jours.");
+ const p = new URLSearchParams({ start: d.toISOString(), end: f.toISOString() });
+ if (duree > 7 * 864e5) p.set("freq", "30m");        // plage longue : moyennes de 30 min
+ else if (duree > 864e5) p.set("freq", "5m");        // de 1 à 7 jours : moyennes de 5 min
+ else if (duree > 36e5) p.set("freq", "1m");         // de 1 h à 24 h : moyennes de 1 min
+ return p;                                           // jusqu'à 1 h : mesures brutes
+}
+
+// Rôle : supprime les graphiques pour repartir d'un zoom neuf (utile quand la période change).
+function reinitialiserGraphes() {
+ Object.keys(graphes).forEach(id => { graphes[id].destroy(); delete graphes[id]; });
+}
+
+// Rôle : recharge les données de la période choisie et met à jour la dernière mesure et les graphiques.
+async function rafraichir(forcer = false) {
+ // Plage personnalisée dans le passé : les données ne changent plus, inutile de les redemander toutes les 15 s
+ if (!forcer && $("periode").value === "custom" && points.length) {
+  const fin = new Date($("pFin").value);
+  if (!isNaN(fin) && fin < new Date()) return;
+ }
  try {
-  points = await appelData(p);
-  if (!points.length) { $("etat").textContent = "Aucune mesure."; return; }
+  points = await appelData(paramsDeLaPeriode());
+  if (!points.length) {
+   reinitialiserGraphes();
+   $("etat").className = ""; $("etat").textContent = "Aucune mesure sur cette période.";
+   $("valeurs").textContent = "Aucune donnée disponible";
+   return;
+  }
   afficherDerniere(); dessinerTout();
   $("etat").className = "";
   $("etat").textContent = `${points.length} points mesurés.`;
  } catch (e) { $("etat").className = "err"; $("etat").textContent = "Erreur : " + e.message; }
 }
-$("periode").onchange = rafraichir;
+
+// ---------- Mémorisation des choix (période, dates, courbes cochées) ----------
+const CLE_STOCKAGE = "caqs_choix_affichage";
+function sauvegarderChoix() {
+ try {
+  localStorage.setItem(CLE_STOCKAGE, JSON.stringify({
+   periode: $("periode").value, pDeb: $("pDeb").value, pFin: $("pFin").value, pm: coches("f-pm"), me: coches("f-me")
+  }));
+ } catch (e) {}
+}
+function restaurerChoix() {
+ try {
+  const c = JSON.parse(localStorage.getItem(CLE_STOCKAGE) || "null");
+  if (!c) return;
+  if (["-1h", "-24h", "custom"].includes(c.periode)) $("periode").value = c.periode;
+  if (c.pDeb) $("pDeb").value = c.pDeb;
+  if (c.pFin) $("pFin").value = c.pFin;
+  if (Array.isArray(c.pm)) document.querySelectorAll(".f-pm").forEach(x => x.checked = c.pm.includes(x.value));
+  if (Array.isArray(c.me)) document.querySelectorAll(".f-me").forEach(x => x.checked = c.me.includes(x.value));
+ } catch (e) {}
+}
+
+function afficherPlagePerso() { $("plagePerso").classList.toggle("on", $("periode").value === "custom"); }
+
+// Changement de période ou de dates : on repart d'un graphique neuf et on recharge
+function changerPeriode() { afficherPlagePerso(); reinitialiserGraphes(); sauvegarderChoix(); rafraichir(true); }
+$("periode").onchange = changerPeriode;
+$("pDeb").onchange = $("pFin").onchange = () => { reinitialiserGraphes(); sauvegarderChoix(); rafraichir(true); };
+
+// Cases à cocher : appliquées tout de suite, et mémorisées
+document.querySelectorAll(".f-pm, .f-me").forEach(c => c.onchange = () => { sauvegarderChoix(); dessinerTout(); afficherDerniere(); });
 
 const locale = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 function plage(heures) { const f = new Date(); $("dFin").value = locale(f); $("dDeb").value = locale(new Date(f - heures * 36e5)); }
@@ -566,9 +635,17 @@ $("btnPartager").onclick = async () => {
  alert("Résumé :\n\n" + dernierBilanPartage.text);
 };
 
+// Plage personnalisée par défaut : les dernières 24 h (remplacée par les choix mémorisés s'il y en a)
+const maintenant = new Date();
+$("pFin").value = locale(maintenant);
+$("pDeb").value = locale(new Date(maintenant - 864e5));
+restaurerChoix();
+afficherPlagePerso();
+
 route();
-rafraichir();
-// Actualisation automatique toutes les 15 secondes (en pause quand l'onglet est caché)
+rafraichir(true);
+// Actualisation automatique toutes les 15 secondes (en pause quand l'onglet est caché).
+// Les données sont mises à jour sur place : période, dates, courbes cochées et zoom sont conservés.
 setInterval(() => { if (!document.hidden) rafraichir(); }, 15000);
 </script>
 </body>
